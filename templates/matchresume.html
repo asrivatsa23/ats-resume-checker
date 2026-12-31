@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ATS Resume Score Checker</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+
+<body>
+  <main class="page-shell">
+    <header class="hero">
+      <span class="hero-badge">Local Python ATS Checker</span>
+      <h1>ATS Resume Score Checker</h1>
+      <p>Check how well one PDF or DOCX resume aligns with a job description using transparent, repeatable rules.</p>
+    </header>
+
+    <div class="disclaimer-banner" role="note">
+      <strong>Estimate Notice:</strong> This ATS score is an estimate. Real Applicant Tracking Systems (ATS) differ
+      between employers and use varying parsing rules, knockout questions, and keyword weights.
+    </div>
+
+    {% if error %}
+    <div class="error-banner" role="alert">
+      {{ error }}
+    </div>
+    {% endif %}
+
+    <section class="card" aria-label="Resume upload and job description">
+      <form method="POST" action="{{ url_for('matcher') }}" enctype="multipart/form-data" class="form-grid" id="ats-form">
+        <div>
+          <label class="field-label" for="job_description">Job Description</label>
+          <textarea
+            class="input-textarea"
+            id="job_description"
+            name="job_description"
+            required
+            placeholder="Paste the full job description here (requirements, skills, responsibilities)..."
+          >{{ job_description or '' }}</textarea>
+        </div>
+
+        <div>
+          <label class="field-label" for="resume">Upload Resume (1 file: PDF or DOCX, max {{ max_mb or 5 }} MB)</label>
+          <div class="file-drop">
+            <input
+              type="file"
+              class="file-input"
+              id="resume"
+              name="resume"
+              required
+              accept=".pdf,.docx"
+            >
+            <span class="field-hint" id="file-status">Accepted formats: .pdf, .docx. Your file is deleted immediately after scoring.</span>
+          </div>
+        </div>
+
+        <div class="submit-row">
+          <button type="submit" class="btn-primary">Check ATS Score</button>
+          <span class="privacy-note">Runs 100% locally in Python — no paid APIs, uploaded files are deleted after analysis.</span>
+        </div>
+      </form>
+    </section>
+
+    {% if result %}
+    {% set band_class = 'band-high' if result.total_score >= 80 else ('band-mid' if result.total_score >= 60 else 'band-low') %}
+
+    <section class="card" aria-label="Estimated ATS score summary">
+      <div class="score-header">
+        <div>
+          <div class="score-main">
+            <span class="score-number {{ band_class }}">{{ result.total_score }}</span>
+            <span class="score-total">/ 100</span>
+          </div>
+          <strong>{{ result.score_band }}</strong> (Estimate)
+        </div>
+        <div class="score-meta">
+          <span class="meta-pill">File: {{ result.resume_filename }}</span>
+          <span class="meta-pill">{{ result.word_count }} words</span>
+          <span class="meta-pill">~{{ result.page_count }} page(s)</span>
+        </div>
+      </div>
+
+      <div class="progress-track" aria-hidden="true">
+        <div class="progress-fill {{ band_class }}" style="width: {{ result.total_score }}%;"></div>
+      </div>
+
+      <p class="field-hint" style="margin: 0;">{{ result.estimate_disclaimer }}</p>
+    </section>
+
+    <section class="card" aria-label="Score breakdown and point deductions">
+      <h2 class="section-title">Score Breakdown &amp; Why Points Were Lost</h2>
+      <div class="breakdown-grid">
+        {% for cat in result.categories %}
+        <article class="breakdown-card">
+          <div class="breakdown-top">
+            <span class="breakdown-label">{{ cat.label }}</span>
+            <span class="breakdown-pts">
+              {{ cat.score }} / {{ cat.max_score }}
+              {% if cat.points_lost > 0 %}
+              <span class="lost-tag">(-{{ cat.points_lost }})</span>
+              {% endif %}
+            </span>
+          </div>
+          <div class="mini-track" aria-hidden="true">
+            <div class="mini-fill" style="width: {{ (cat.score / cat.max_score * 100) | round }}%;"></div>
+          </div>
+          {% if cat.deductions %}
+          <ul class="deduction-list">
+            {% for d in cat.deductions %}
+            <li><strong>-{{ d.points_lost }} pt{% if d.points_lost != 1 %}s{% endif %}:</strong> {{ d.reason }}</li>
+            {% endfor %}
+          </ul>
+          {% else %}
+          <p class="no-deductions">Full points earned — no deductions.</p>
+          {% endif %}
+          {% for note in cat.notes %}
+          <p class="field-hint">{{ note }}</p>
+          {% endfor %}
+        </article>
+        {% endfor %}
+      </div>
+
+      <div class="sections-strip" aria-label="Resume sections detected">
+        {% for sec_key in ['contact', 'summary', 'skills', 'experience', 'education'] %}
+        {% set present = result.sections_found.get(sec_key, False) %}
+        <span class="sec-pill {{ 'ok' if present else 'miss' }}">
+          {{ sec_key|capitalize }}: {{ 'Found' if present else 'Missing' }}
+        </span>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="card" aria-label="Matched and missing skills">
+      <h2 class="section-title">Matched &amp; Missing Skills</h2>
+      <div class="skills-columns">
+        <div class="skill-group">
+          <h3>Matched Skills ({{ result.matched_skills|length }})</h3>
+          {% if result.matched_skills %}
+          <div class="badge-wrap">
+            {% for skill in result.matched_skills %}
+            <span class="skill-badge matched">
+              {{ skill.canonical }}
+              {% if skill.jd_variants and skill.resume_variants and skill.jd_variants[0].lower() != skill.resume_variants[0].lower() %}
+              <span class="variant-note">({{ skill.jd_variants[0] }} &harr; {{ skill.resume_variants[0] }})</span>
+              {% endif %}
+            </span>
+            {% endfor %}
+          </div>
+          {% else %}
+          <p class="field-hint">No overlapping skills from the job description were detected in the resume.</p>
+          {% endif %}
+        </div>
+
+        <div class="skill-group">
+          <h3>Missing Skills ({{ result.missing_skills|length }})</h3>
+          {% if result.missing_skills %}
+          <div class="badge-wrap">
+            {% for skill in result.missing_skills %}
+            <span class="skill-badge missing">{{ skill }}</span>
+            {% endfor %}
+          </div>
+          <p class="field-hint">Add a missing skill <strong>only if you truly have it</strong>. Never list skills you cannot back up.</p>
+          {% else %}
+          <p class="no-deductions">All detected job-description skills were found on your resume.</p>
+          {% endif %}
+        </div>
+      </div>
+
+      {% if result.extra_resume_skills %}
+      <div style="margin-top: 14px;">
+        <h3 style="margin: 0 0 8px; font-size: 0.92rem; color: var(--text-muted);">Additional Skills Found on Resume</h3>
+        <div class="badge-wrap">
+          {% for skill in result.extra_resume_skills %}
+          <span class="skill-badge extra">{{ skill }}</span>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+    </section>
+
+    <section class="card" aria-label="Prioritized improvement checklist">
+      <h2 class="section-title">What to Change (Ordered by Importance)</h2>
+      {% if result.what_to_change %}
+      <div class="change-list">
+        {% for item in result.what_to_change %}
+        <article class="change-card">
+          <div class="change-header">
+            <div class="change-title-wrap">
+              <span class="priority-pill priority-{{ item.priority|lower }}">{{ item.priority }}</span>
+              <strong>{{ loop.index }}. {{ item.title }}</strong>
+            </div>
+            <span class="impact-pill">{{ item.category }} &middot; up to +{{ item.impact_points }} pt{% if item.impact_points != 1 %}s{% endif %}</span>
+          </div>
+          <dl class="change-dl">
+            <div class="change-row">
+              <dt>Problem</dt>
+              <dd>{{ item.problem }}</dd>
+            </div>
+            <div class="change-row">
+              <dt>Where it is</dt>
+              <dd>{{ item.where }}</dd>
+            </div>
+            <div class="change-row">
+              <dt>How to fix it</dt>
+              <dd>{{ item.how_to_fix }}</dd>
+            </div>
+            <div class="change-row">
+              <dt>Example rewrite</dt>
+              <dd><div class="rewrite-box">{{ item.example_rewrite }}</div></dd>
+            </div>
+          </dl>
+        </article>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="no-deductions">No major ATS improvements detected — double-check your bullets for factual accuracy and tailoring.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+  </main>
+
+  <script>
+    (function () {
+      const fileInput = document.getElementById("resume");
+      const statusEl = document.getElementById("file-status");
+      if (!fileInput || !statusEl) return;
+
+      fileInput.addEventListener("change", function () {
+        if (!this.files || this.files.length === 0) {
+          statusEl.textContent = "Accepted formats: .pdf, .docx. Your file is deleted immediately after scoring.";
+          return;
+        }
+        const file = this.files[0];
+        const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
+        statusEl.textContent = "Selected: " + file.name + " (" + sizeMb + " MB). Deleted automatically after processing.";
+      });
+    })();
+  </script>
+</body>
+
+</html>
